@@ -40,6 +40,9 @@ const (
 	BtnSettings
 	// Migrate button
 	BtnMigrate
+	// Node modules actions
+	BtnCleanNM
+	BtnRestoreNM
 )
 
 // innerWidth returns the usable content width inside a card.
@@ -138,18 +141,21 @@ func RenderCard(repo git.Repo, cardWidth int, focused bool, focusedWT int, hover
 			branchStyled += " " + statusStyle(wt.Status).Render(changedBadge)
 		}
 
+		// Node modules indicator
+		nmIndicator := nmDotStyle(wt.HasNodeModules)
+
 		var line string
 		if isHovered {
 			hoverDisplay := branchDisplay
 			if changedBadge != "" {
 				hoverDisplay += " " + changedBadge
 			}
-			branchStyled = WTHighlightStyle.Render(hoverDisplay)
+			branchStyled = WTHighlightStyle.Render(hoverDisplay) + nmIndicator
 			triggerBtn := renderInlineBtn("[▸]", hoveredBtn == BtnContextMenu)
 			textPart := TreeCharStyle.Render(treeChar) + branchStyled
 			line = rightAlignButtons(textPart, triggerBtn, iw)
 		} else {
-			line = TreeCharStyle.Render(treeChar) + branchStyled
+			line = TreeCharStyle.Render(treeChar) + branchStyled + nmIndicator
 		}
 
 		lines = append(lines, truncate(line, iw))
@@ -265,6 +271,7 @@ func RenderStatusLegend(width int) string {
 		{ColorBlue, "new"},
 		{ColorRed, "diverged"},
 		{ColorDim, "no remote"},
+		{ColorDim, "● deps"},
 	}
 
 	var parts []string
@@ -308,4 +315,12 @@ func renderInlineBtn(label string, hovered bool) string {
 		return InlineBtnHoverStyle.Render(label)
 	}
 	return InlineBtnStyle.Render(label)
+}
+
+// nmDotStyle returns a small indicator showing node_modules presence.
+func nmDotStyle(hasNodeModules bool) string {
+	if hasNodeModules {
+		return " " + lipgloss.NewStyle().Foreground(ColorDim).Background(ColorBlack).Render("●")
+	}
+	return " " + lipgloss.NewStyle().Foreground(lipgloss.Color("#333333")).Background(ColorBlack).Render("○")
 }

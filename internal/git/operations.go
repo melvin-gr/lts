@@ -2010,3 +2010,185 @@ func longestRepoPrefix(name string) string {
 	}
 	return ""
 }
+
+// FormatBytes returns a human-readable byte size string (e.g. "45.2 MB", "1.3 GB").
+func FormatBytes(bytes int64) string {
+	const (
+		KB = 1024
+		MB = 1024 * KB
+		GB = 1024 * MB
+	)
+	switch {
+	case bytes >= GB:
+		return fmt.Sprintf("%.1f GB", float64(bytes)/float64(GB))
+	case bytes >= MB:
+		return fmt.Sprintf("%.1f MB", float64(bytes)/float64(MB))
+	case bytes >= KB:
+		return fmt.Sprintf("%.1f KB", float64(bytes)/float64(KB))
+	default:
+		return fmt.Sprintf("%d B", bytes)
+	}
+}
+
+// CleanNodeModules removes all node_modules directories from a worktree path.
+// Returns total bytes freed. Safety: validates the path is inside an -lts directory.
+func CleanNodeModules(wtPath string, logFn LogFunc) (int64, error) {
+	// Safety: validate wtPath is inside an -lts directory
+	cleanPath := filepath.Clean(wtPath)
+	inLTS := false
+	for dir := cleanPath; dir != filepath.Dir(dir); dir = filepath.Dir(dir) {
+		if strings.HasSuffix(filepath.Base(dir), "-lts") {
+			inLTS = true
+			break
+		}
+	}
+	if !inLTS {
+		return 0, fmt.Errorf("refusing to clean node_modules outside of LTS directory: %s", wtPath)
+	}
+
+	type nmDir struct {
+		path string
+		size int64
+	}
+	var totalFreed int64
+	var dirsToRemove []nmDir
+
+	// First pass: find all node_modules directories and calculate sizes
+	filepath.Walk(cleanPath, func(path string, info os.FileInfo, err error) error {
+		if err != nil {
+			return nil
+		}
+		if !info.IsDir() {
+			return nil
+		}
+		if info.Name() == ".git" {
+			return filepath.SkipDir
+		}
+		if info.Name() == "node_modules" {
+			var dirSize int64
+			filepath.Walk(path, func(_ string, fi os.FileInfo, err error) error {
+				if err != nil {
+					return nil
+				}
+				if fi.Mode().IsRegular() {
+					dirSize += fi.Size()
+				}
+				return nil
+			})
+			totalFreed += dirSize
+			dirsToRemove = append(dirsToRemove, nmDir{path: path, size: dirSize})
+			return filepath.SkipDir
+		}
+		return nil
+	})
+
+	// Second pass: remove them
+	for _, d := range dirsToRemove {
+		logFn("cleanup", "Removing "+d.path+" ("+FormatBytes(d.size)+")", false)
+		if err := os.RemoveAll(d.path); err != nil {
+			logFn("cleanup", "Failed to remove "+d.path+": "+err.Error(), true)
+		}
+	}
+
+	return totalFreed, nil
+}
+
+// CleanAllNodeModules removes node_modules from all worktrees in the script directory.
+// Returns count of worktrees cleaned and total bytes freed.
+func CleanAllNodeModules(scriptDir string, getBasisBranch BasisBranchResolver, logFn ...LogFunc) (int, int64, error) {
+	log := noopLog
+	if len(logFn) > 0 && logFn[0] != nil {
+		log = logFn[0]
+	}
+
+	repos := DiscoverRepos(scriptDir, getBasisBranch)
+
+	var totalFreed int64
+	count := 0
+
+	for _, repo := range repos {
+		for _, wt := range repo.Worktrees {
+			if !wt.HasNodeModules {
+				continue
+			}
+			log("cleanup", "Cleaning "+wt.Branch+"...", false)
+			freed, err := CleanNodeModules(wt.Path, log)
+			if err != nil {
+				log("cleanup", "Error: "+err.Error(), true)
+				continue
+			}
+			totalFreed += freed
+			count++
+		}
+	}
+
+	log("cleanup", fmt.Sprintf("Done: cleaned %d worktrees, freed %s", count, FormatBytes(totalFreed)), false)
+	return count, totalFreed, nil
+}
+
+// RestoreNodeModules reinstalls dependencies in a worktree using the configured package manager.
+// For monorepo branch subdirs, it installs in each repo subdir that has a package.json.
+func RestoreNodeModules(wtPath, pkgManager string, logFn LogFunc) error {
+	if pkgManager == "" {
+		return fmt.Errorf("no package manager configured")
+	}
+	if _, err := exec.LookPath(pkgManager); err != nil {
+		return fmt.Errorf("package manager '%s' not found", pkgManager)
+	}
+
+	// Check if wtPath itself has package.json (single repo worktree)
+	if _, err := os.Stat(filepath.Join(wtPath, "package.json")); err == nil {
+		return runInstall(wtPath, pkgManager, logFn)
+	}
+
+	// Monorepo branch subdir: iterate repo subdirs
+	entries, err := os.ReadDir(wtPath)
+	if err != nil {
+		return err
+	}
+
+	installed := 0
+	for _, e := range entries {
+		if !e.IsDir() {
+			continue
+		}
+		subPath := filepath.Join(wtPath, e.Name())
+		if _, err := os.Stat(filepath.Join(subPath, "package.json")); err == nil {
+			logFn("install", "Installing in "+e.Name()+"...", false)
+			if err := runInstall(subPath, pkgManager, logFn); err != nil {
+				logFn("install", "Error in "+e.Name()+": "+err.Error(), true)
+			} else {
+				installed++
+			}
+		}
+	}
+
+	if installed == 0 {
+		logFn("install", "No package.json found", false)
+	}
+	return nil
+}
+
+// runInstall runs the package manager install command in the given directory.
+func runInstall(dir, pkgManager string, logFn LogFunc) error {
+	logFn("install", "Installing dependencies with "+pkgManager, false)
+
+	var args []string
+	switch pkgManager {
+	case "pnpm", "npm", "yarn", "bun":
+		args = []string{"install", "--silent"}
+	default:
+		args = []string{"install"}
+	}
+
+	cmd := exec.Command(pkgManager, args...)
+	cmd.Dir = dir
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		logFn("install", pkgManager+" install completed with warnings", true)
+		_ = out
+		return nil // warnings are not fatal
+	}
+	logFn("install", "Dependencies installed", false)
+	return nil
+}

@@ -26,6 +26,11 @@ func handleKeyPress(m Model, msg tea.KeyMsg) (Model, tea.Cmd) {
 		return handleCleanupConfirmKey(m, msg)
 	}
 
+	// If node_modules clean confirmation is active
+	if m.nmCleanConfirmActive {
+		return handleNMCleanConfirmKey(m, msg)
+	}
+
 	// If delete confirmation is active
 	if m.deleteConfirmActive {
 		return handleDeleteConfirmKey(m, msg)
@@ -62,6 +67,12 @@ func handleKeyPress(m Model, msg tea.KeyMsg) (Model, tea.Cmd) {
 			m.cleanupConfirmActive = true
 			m.cleanupRemoteBranch = false
 			m.statusMsg = "Cleanup merged worktrees? [Y]es / [N]o"
+			return m, nil
+		}
+
+	case "m":
+		if !m.loading {
+			m.nmCleanConfirmActive = true
 			return m, nil
 		}
 
@@ -179,6 +190,20 @@ func executeContextAction(m Model, action ui.HoverButton, repoIdx, wtIdx int) (M
 			return m, textinput.Blink
 		}
 
+	case ui.BtnCleanNM:
+		if wtIdx >= 0 && wtIdx < len(repo.Worktrees) {
+			wt := repo.Worktrees[wtIdx]
+			logFn, startCmd := m.beginLoading("Cleaning node_modules...")
+			return m, tea.Batch(startCmd, cleanNMCmd(logFn, wt.Path, repoIdx, wtIdx))
+		}
+
+	case ui.BtnRestoreNM:
+		if wtIdx >= 0 && wtIdx < len(repo.Worktrees) {
+			wt := repo.Worktrees[wtIdx]
+			logFn, startCmd := m.beginLoading("Installing node_modules...")
+			return m, tea.Batch(startCmd, restoreNMCmd(logFn, wt.Path, m.config.Global.PackageManager, repoIdx, wtIdx))
+		}
+
 	case ui.BtnDelete:
 		if wtIdx >= 0 && wtIdx < len(repo.Worktrees) {
 			wt := repo.Worktrees[wtIdx]
@@ -247,6 +272,20 @@ func handleCleanupConfirmKey(m Model, msg tea.KeyMsg) (Model, tea.Cmd) {
 		m.cleanupRemoteBranch = false
 		logFn, startCmd := m.beginLoading("Cleaning up merged...")
 		return m, tea.Batch(startCmd, cleanupCmd(logFn, &m.config, deleteRemote))
+	}
+	return m, nil
+}
+
+func handleNMCleanConfirmKey(m Model, msg tea.KeyMsg) (Model, tea.Cmd) {
+	switch msg.String() {
+	case "esc", "n", "N":
+		m.nmCleanConfirmActive = false
+		m.statusMsg = ""
+		return m, nil
+	case "y", "Y":
+		m.nmCleanConfirmActive = false
+		logFn, startCmd := m.beginLoading("Cleaning node_modules...")
+		return m, tea.Batch(startCmd, cleanAllNMCmd(logFn, &m.config))
 	}
 	return m, nil
 }

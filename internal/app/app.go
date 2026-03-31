@@ -72,6 +72,9 @@ type Model struct {
 	cleanupConfirmActive bool
 	cleanupRemoteBranch  bool // true = also delete remote branches during cleanup
 
+	// Node modules clean confirmation
+	nmCleanConfirmActive bool
+
 	// Log panel
 	logPanel ui.LogPanelModel
 	logChan  <-chan LogEntryMsg // active log channel (nil when no operation streaming)
@@ -378,6 +381,34 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			clearStatusCmd(),
 		)
 
+	case CleanNodeModulesDoneMsg:
+		m.loading = false
+		if msg.Err != nil {
+			m.statusMsg = "Clean error: " + msg.Err.Error()
+		} else if msg.Count == 0 {
+			m.statusMsg = "No node_modules found to clean"
+		} else {
+			m.statusMsg = fmt.Sprintf("Cleaned %d worktrees, freed %s", msg.Count, git.FormatBytes(msg.BytesFreed))
+		}
+		m.recomputeLayout()
+		return m, tea.Batch(
+			loadReposCmd(&m.config),
+			clearStatusCmd(),
+		)
+
+	case RestoreNodeModulesDoneMsg:
+		m.loading = false
+		if msg.Err != nil {
+			m.statusMsg = "Restore error: " + msg.Err.Error()
+		} else {
+			m.statusMsg = "Dependencies installed"
+		}
+		m.recomputeLayout()
+		return m, tea.Batch(
+			loadReposCmd(&m.config),
+			clearStatusCmd(),
+		)
+
 	case RenameDoneMsg:
 		m.loading = false
 		if msg.Err != nil {
@@ -473,7 +504,7 @@ func (m Model) handleMouse(msg tea.MouseMsg) (tea.Model, tea.Cmd) {
 		m.syncSettingsConfig()
 		return m, cmd
 	}
-	if m.modal.Active || m.renameActive || m.deleteConfirmActive || m.openPromptActive || m.cleanupConfirmActive {
+	if m.modal.Active || m.renameActive || m.deleteConfirmActive || m.openPromptActive || m.cleanupConfirmActive || m.nmCleanConfirmActive {
 		return m, nil
 	}
 	// Context menu: close on click, block all other mouse events
@@ -599,6 +630,10 @@ func (m Model) handleMouse(msg tea.MouseMsg) (tea.Model, tea.Cmd) {
 			m.statusMsg = "Cleanup merged worktrees? [Y]es / [N]o"
 			return m, nil
 		}
+		if m.hoveredBtn == ui.BtnCleanNM {
+			m.nmCleanConfirmActive = true
+			return m, nil
+		}
 		if m.hoveredBtn == ui.BtnSettings {
 			var repoNames []string
 			for _, r := range m.repos {
@@ -645,7 +680,7 @@ func (m Model) handleMouse(msg tea.MouseMsg) (tea.Model, tea.Cmd) {
 				// Worktree context menu
 				m.contextMenu = ui.ContextMenuModel{
 					Active:  true,
-					Items:   ui.WorktreeContextItems(),
+					Items:   ui.WorktreeContextItems(repo.Worktrees[m.focusedWT].HasNodeModules),
 					RepoIdx: m.focusedCard,
 					WTIdx:   m.focusedWT,
 					X:       x, Y: y,
@@ -778,6 +813,12 @@ func (m Model) View() string {
 	// Cleanup confirmation
 	if m.cleanupConfirmActive {
 		dialog := m.renderCleanupConfirmDialog()
+		return paintBlack(dialog, m.width, m.height)
+	}
+
+	// Node modules clean confirmation
+	if m.nmCleanConfirmActive {
+		dialog := m.renderNMCleanConfirmDialog()
 		return paintBlack(dialog, m.width, m.height)
 	}
 
@@ -977,6 +1018,37 @@ func (m Model) renderCleanupConfirmDialog() string {
 	return lipgloss.Place(m.width, m.height, lipgloss.Center, lipgloss.Center, modal)
 }
 
+func (m Model) renderNMCleanConfirmDialog() string {
+	titleStyle := lipgloss.NewStyle().Bold(true).Foreground(ui.ColorGreen).Background(ui.ColorBlack)
+	dimStyle := lipgloss.NewStyle().Foreground(ui.ColorDim).Background(ui.ColorBlack)
+	whiteStyle := lipgloss.NewStyle().Bold(true).Foreground(ui.ColorWhite).Background(ui.ColorBlack)
+
+	// Count worktrees with node_modules and total size
+	count := 0
+	var totalSize int64
+	for _, repo := range m.repos {
+		for _, wt := range repo.Worktrees {
+			if wt.HasNodeModules {
+				count++
+				totalSize += wt.NodeModulesSize
+			}
+		}
+	}
+
+	content := titleStyle.Render("Clean node_modules") + "\n\n"
+	if count == 0 {
+		content += dimStyle.Render("No worktrees have node_modules installed.") + "\n"
+	} else {
+		content += dimStyle.Render(fmt.Sprintf("Remove node_modules from %d worktrees", count)) + "\n"
+		content += dimStyle.Render(fmt.Sprintf("Estimated space freed: %s", git.FormatBytes(totalSize))) + "\n"
+	}
+	content += "\n"
+	content += whiteStyle.Render("[Y]") + dimStyle.Render("es  ") + whiteStyle.Render("[N]") + dimStyle.Render("o")
+
+	modal := ui.ModalStyle.Width(56).Render(content)
+	return lipgloss.Place(m.width, m.height, lipgloss.Center, lipgloss.Center, modal)
+}
+
 // getCardScreenX computes the screen X position of a card by its repo index.
 func (m Model) getCardScreenX(repoIdx int) int {
 	cols := m.gridResult.Cols
@@ -1138,6 +1210,32 @@ func cleanupCmd(logFn git.LogFunc, cfg *config.Config, deleteRemote bool) tea.Cm
 	return func() tea.Msg {
 		cleaned, err := git.CleanupMergedCleanables(cfg.WorkDir, basisResolver(cfg), deleteRemote, logFn)
 		return CleanupMergedDoneMsg{Cleaned: cleaned, Err: err}
+	}
+}
+
+func cleanAllNMCmd(logFn git.LogFunc, cfg *config.Config) tea.Cmd {
+	return func() tea.Msg {
+		count, freed, err := git.CleanAllNodeModules(cfg.WorkDir, basisResolver(cfg), logFn)
+		return CleanNodeModulesDoneMsg{RepoIdx: -1, WTIdx: -1, Count: count, BytesFreed: freed, Err: err}
+	}
+}
+
+
+func cleanNMCmd(logFn git.LogFunc, wtPath string, repoIdx, wtIdx int) tea.Cmd {
+	return func() tea.Msg {
+		freed, err := git.CleanNodeModules(wtPath, logFn)
+		count := 0
+		if err == nil {
+			count = 1
+		}
+		return CleanNodeModulesDoneMsg{RepoIdx: repoIdx, WTIdx: wtIdx, Count: count, BytesFreed: freed, Err: err}
+	}
+}
+
+func restoreNMCmd(logFn git.LogFunc, wtPath, pkgManager string, repoIdx, wtIdx int) tea.Cmd {
+	return func() tea.Msg {
+		err := git.RestoreNodeModules(wtPath, pkgManager, logFn)
+		return RestoreNodeModulesDoneMsg{RepoIdx: repoIdx, WTIdx: wtIdx, Err: err}
 	}
 }
 

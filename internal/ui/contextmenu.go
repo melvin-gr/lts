@@ -36,12 +36,18 @@ func RepoContextItems(isMonorepo bool) []ContextMenuItem {
 }
 
 // WorktreeContextItems returns context menu items for a worktree.
-func WorktreeContextItems() []ContextMenuItem {
-	return []ContextMenuItem{
+func WorktreeContextItems(hasNodeModules bool) []ContextMenuItem {
+	items := []ContextMenuItem{
 		{Label: "Rebase", Action: BtnRebase},
 		{Label: "Rename Branch", Action: BtnRename},
-		{Label: "Delete", Action: BtnDelete},
 	}
+	if hasNodeModules {
+		items = append(items, ContextMenuItem{Label: "Clean node_modules", Action: BtnCleanNM})
+	} else {
+		items = append(items, ContextMenuItem{Label: "Install node_modules", Action: BtnRestoreNM})
+	}
+	items = append(items, ContextMenuItem{Label: "Delete", Action: BtnDelete})
+	return items
 }
 
 // RenderContextMenu renders the context menu as a centered dialog.

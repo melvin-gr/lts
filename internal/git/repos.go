@@ -25,12 +25,14 @@ const (
 )
 
 type Worktree struct {
-	Name       string // display name (branch suffix or branch name)
-	Branch     string // full branch name (e.g. fix/hotfix)
-	Path       string // absolute filesystem path
-	Status     WTStatus
-	StatusText string
-	LTSDir     string // which LTS dir this came from
+	Name            string // display name (branch suffix or branch name)
+	Branch          string // full branch name (e.g. fix/hotfix)
+	Path            string // absolute filesystem path
+	Status          WTStatus
+	StatusText      string
+	LTSDir          string // which LTS dir this came from
+	HasNodeModules  bool   // true if node_modules exists in or under this worktree
+	NodeModulesSize int64  // total size in bytes of all node_modules dirs (0 if none)
 }
 
 type Repo struct {
@@ -207,14 +209,17 @@ func listAllMonorepoWorktrees(scriptDir, ltsDir string, repoNames []string, basi
 			seen[branch] = true
 
 			status, statusText := GetWorktreeStatus(wtPath, basisBranch)
+			hasNM, nmSize := detectNodeModules(branchSubdir)
 
 			wts = append(wts, Worktree{
-				Name:       branch,
-				Branch:     branch,
-				Path:       branchSubdir, // point to the branch subdir (contains all repo worktrees)
-				Status:     status,
-				StatusText: statusText,
-				LTSDir:     ltsDir,
+				Name:            branch,
+				Branch:          branch,
+				Path:            branchSubdir, // point to the branch subdir (contains all repo worktrees)
+				Status:          status,
+				StatusText:      statusText,
+				LTSDir:          ltsDir,
+				HasNodeModules:  hasNM,
+				NodeModulesSize: nmSize,
 			})
 		}
 	}
@@ -442,12 +447,53 @@ func buildWorktree(path, dirName, repoName, ltsDir, basisBranch string) Worktree
 
 	status, statusText := GetWorktreeStatus(path, basisBranch)
 
+	hasNM, nmSize := detectNodeModules(path)
+
 	return Worktree{
-		Name:       displayName,
-		Branch:     branch,
-		Path:       path,
-		Status:     status,
-		StatusText: statusText,
-		LTSDir:     ltsDir,
+		Name:            displayName,
+		Branch:          branch,
+		Path:            path,
+		Status:          status,
+		StatusText:      statusText,
+		LTSDir:          ltsDir,
+		HasNodeModules:  hasNM,
+		NodeModulesSize: nmSize,
 	}
+}
+
+// detectNodeModules checks if node_modules exists under the given path and returns its total size.
+// For monorepo branch subdirs, it checks each repo subdir within.
+func detectNodeModules(wtPath string) (bool, int64) {
+	var totalSize int64
+	found := false
+
+	filepath.Walk(wtPath, func(path string, info os.FileInfo, err error) error {
+		if err != nil {
+			return nil
+		}
+		if !info.IsDir() {
+			return nil
+		}
+		name := info.Name()
+		if name == ".git" {
+			return filepath.SkipDir
+		}
+		if name == "node_modules" {
+			found = true
+			// Walk inside to sum file sizes
+			filepath.Walk(path, func(_ string, fi os.FileInfo, err error) error {
+				if err != nil {
+					return nil
+				}
+				if fi.Mode().IsRegular() {
+					totalSize += fi.Size()
+				}
+				return nil
+			})
+			return filepath.SkipDir
+		}
+		return nil
+	})
+
+	return found, totalSize
 }

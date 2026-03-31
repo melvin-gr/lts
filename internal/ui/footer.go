@@ -21,10 +21,11 @@ func RenderFooter(width int, hoveredBtn HoverButton) string {
 
 	refreshBtn := renderFooterBtnWithKey("r", "Refresh All", hoveredBtn == BtnRefreshAll, keyStyle, keyHoverStyle)
 	cleanupBtn := renderFooterBtnWithKey("c", "Cleanup Merged", hoveredBtn == BtnCleanupMerged, keyStyle, keyHoverStyle)
+	cleanNMBtn := renderFooterBtnWithKey("m", "Clean node_modules", hoveredBtn == BtnCleanNM, keyStyle, keyHoverStyle)
 	settingsBtn := renderFooterBtnWithKey("s", "Settings", hoveredBtn == BtnSettings, keyStyle, keyHoverStyle)
 	exitBtn := renderFooterBtnWithKey("q", "Exit", hoveredBtn == BtnExit, keyStyle, keyHoverStyle)
 
-	left := refreshBtn + "  " + cleanupBtn
+	left := refreshBtn + "  " + cleanupBtn + "  " + cleanNMBtn
 	right := settingsBtn + "  " + exitBtn
 
 	leftWidth := lipgloss.Width(left)
@@ -45,10 +46,11 @@ func RenderFooter(width int, hoveredBtn HoverButton) string {
 // GetFooterButtonAtX returns which button is at the given X coordinate.
 func GetFooterButtonAtX(x, width int) HoverButton {
 	// Button widths: "[key] Label" + padding(2)
-	refreshW := 17 // "[r] Refresh All" + padding
-	cleanupW := 20 // "[c] Cleanup Merged" + padding
+	refreshW := 17  // "[r] Refresh All" + padding
+	cleanupW := 20  // "[c] Cleanup Merged" + padding
+	cleanNMW := 22  // "[m] Clean node_modules" + padding
 	settingsW := 14 // "[s] Settings" + padding
-	exitW := 10    // "[q] Exit" + padding
+	exitW := 10     // "[q] Exit" + padding
 
 	// Left buttons
 	x1 := MarginH
@@ -58,6 +60,10 @@ func GetFooterButtonAtX(x, width int) HoverButton {
 	x2 := x1 + refreshW + 2
 	if x >= x2 && x < x2+cleanupW {
 		return BtnCleanupMerged
+	}
+	x3 := x2 + cleanupW + 2
+	if x >= x3 && x < x3+cleanNMW {
+		return BtnCleanNM
 	}
 
 	// Right buttons

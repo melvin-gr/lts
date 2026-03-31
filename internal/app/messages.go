@@ -94,3 +94,19 @@ type MigrationCheckMsg struct {
 type MigrationDoneMsg struct {
 	Count int
 }
+
+// CleanNodeModulesDoneMsg is sent when node_modules cleaning completes.
+type CleanNodeModulesDoneMsg struct {
+	RepoIdx    int   // -1 for bulk clean
+	WTIdx      int   // -1 for bulk clean
+	Count      int   // number of worktrees cleaned
+	BytesFreed int64 // total bytes freed
+	Err        error
+}
+
+// RestoreNodeModulesDoneMsg is sent when node_modules restoration completes.
+type RestoreNodeModulesDoneMsg struct {
+	RepoIdx int
+	WTIdx   int
+	Err     error
+}
